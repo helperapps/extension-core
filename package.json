@@ -1,0 +1,20 @@
+{
+  "name": "@helperapps/extension-core",
+  "version": "0.1.0",
+  "description": "Shared by Helperapps' browser extensions (Tippani, Hoplink): the license client, Google and Microsoft sign-in, and cloud storage for sync.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bun check"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}
