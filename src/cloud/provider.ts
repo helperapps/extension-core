@@ -45,8 +45,21 @@ export interface CloudStorage {
   update(id: string, json: unknown): Promise<void>;
 }
 
-/** The storage refused the token (expired or revoked): sign in again. */
-export class CloudAuthError extends Error { override name = "CloudAuthError"; }
+/**
+ * The storage refused the token (expired or revoked): sign in again. `claims`: a Conditional Access challenge
+ * (Microsoft), JSON to pass to the next interactive sign-in.
+ */
+export class CloudAuthError extends Error {
+  override name = "CloudAuthError";
+  constructor(message: string, readonly claims?: string) { super(message); }
+}
+
+/** The decoded `claims` of a `WWW-Authenticate: Bearer ..., claims="<base64>"` header, if any. */
+export function claimsChallenge(header: string | null): string | undefined {
+  const b64 = header?.match(/claims="([^"]+)"/)?.[1];
+  if (!b64) return undefined;
+  try { return atob(b64); } catch { return undefined; }
+}
 /** The storage answered with an error, or couldn't be reached (status 0). */
 export class CloudError extends Error {
   override name = "CloudError";
@@ -67,7 +80,7 @@ export async function cloudCall(fetchFn: FetchFn, service: string, url: string, 
   } catch {
     throw new CloudError(`Couldn't reach ${service}.`, 0);
   }
-  if (res.status === 401) throw new CloudAuthError(`${service} needs you to sign in again.`);
+  if (res.status === 401) throw new CloudAuthError(`${service} needs you to sign in again.`, claimsChallenge(res.headers.get("WWW-Authenticate")));
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: { message?: unknown } } | null;
     const why = typeof body?.error?.message === "string" ? body.error.message : `HTTP ${res.status}`;

@@ -1,7 +1,7 @@
 // Google: sign-in through the Chrome profile (getAuthToken), or a pop-up where the browser has none (Edge); sync in
 // the Drive app data folder (scope drive.appdata), a hidden folder that only Tippani can see and the user can delete
 // from Drive's settings (Manage apps). Plain REST: no Google client library.
-import { identityApi } from "../browser";
+import { identityApi, type WebAuthFlow } from "../browser";
 import type { KeyValueStore } from "../kv";
 import { authorId, cloudCall, type AuthProvider, type CloudStorage, type FetchFn } from "./provider";
 
@@ -79,13 +79,6 @@ interface WebAuthCache {
   scopes?: string[];
 }
 
-/** The browser's pop-up auth flow, injectable for tests. */
-export interface WebAuthFlow {
-  redirectUrl: string;
-  /** The final redirect URL (with the token in its fragment), or undefined if it didn't finish. */
-  launch(url: string, interactive: boolean): Promise<string | undefined>;
-}
-
 export interface WebAuthOptions {
   clientId: string;
   scopes: readonly string[];
@@ -150,16 +143,6 @@ export function webAuthIdentity({ clientId, scopes, area, flow, fetchFn = (u, i)
   return self;
 }
 
-/** launchWebAuthFlow from the browser, or null where it doesn't exist. */
-export function browserWebAuthFlow(): WebAuthFlow | null {
-  const identity = identityApi();
-  if (!identity?.launchWebAuthFlow) return null;
-  const launch = identity.launchWebAuthFlow.bind(identity);
-  return {
-    redirectUrl: identity.getRedirectURL(),
-    launch: (url, interactive) => launch({ url, interactive }),
-  };
-}
 
 const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";

@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { WEB_AUTH_STORAGE_KEY, webAuthIdentity, type WebAuthFlow } from "../../src/cloud/google";
+import type { WebAuthFlow } from "../../src/browser";
+import { WEB_AUTH_STORAGE_KEY, webAuthIdentity } from "../../src/cloud/google";
 import { authorId } from "../../src/cloud/provider";
 
 class MemoryArea { data: Record<string, unknown> = {}; async get(k: string) { return { [k]: this.data[k] }; } async set(items: Record<string, unknown>) { Object.assign(this.data, items); } }
