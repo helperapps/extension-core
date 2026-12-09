@@ -16,13 +16,14 @@ let api: {
 /** A fake AuthProvider; for Google the sign-in token is an access token, so both come from one mock. */
 let identity: { id: "google"; available: boolean; storageScopes: string[]; accessToken: ReturnType<typeof mock>; signInToken: ReturnType<typeof mock>; profile: ReturnType<typeof mock>; invalidate: ReturnType<typeof mock>; storage: () => never };
 
-function service() {
+function service(extra: Partial<Parameters<typeof createLicenseService>[0]> = {}) {
   return createLicenseService({
     area,
     api: api as unknown as LicenseApi,
     identity,
     publicKey: signer.publicKey,
     product: "tippani",
+    ...extra,
   });
 }
 
@@ -66,11 +67,25 @@ describe("activate", () => {
     expect((await service().status()).plan).toBe("pro");
   });
 
-  test("not signed in to Chrome", async () => {
+  test("not signed in: the default message, or the app's own", async () => {
     identity.accessToken.mockResolvedValueOnce(null);
     const err = await actionError(service().activate("K"));
     expect(err?.code).toBe("sign-in");
-    expect(err?.message).toBe("Sign in to Chrome to use Pro. Free keeps working either way.");
+    expect(err?.message).toBe("Sign in to use Pro. Free keeps working either way.");
+    identity.accessToken.mockResolvedValueOnce(null);
+    const own = await actionError(service({ messages: { signIn: "Melde dich an." } }).activate("K"));
+    expect(own?.message).toBe("Melde dich an.");
+  });
+
+  test("an app's own storage keys (existing installs keep their license)", async () => {
+    const keys = { license: "hoplink.license", ended: "hoplink.licenseEnded", profile: "hoplink.accountProfile" };
+    api.activate.mockResolvedValueOnce({ token: await signer.token(), licenseKey: "KEY-1" });
+    await service({ keys }).activate("KEY-1");
+    const raw = await area.get("hoplink.license");
+    expect(raw["hoplink.license"]).toMatchObject({ licenseKey: "KEY-1" });
+    expect((await area.get("license")).license).toBeUndefined();
+    expect((await service({ keys }).status()).plan).toBe("pro");
+    expect((await service().status()).plan).toBe("free");
   });
 
   test("build without an OAuth client", async () => {

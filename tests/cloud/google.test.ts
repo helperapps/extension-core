@@ -64,3 +64,12 @@ test("Drive is asked only when needed: a sign-in token doesn't cover it; asking 
   expect(await id.accessToken(false)).toBe("T2"); // and it serves sign-in too
   expect(flow.launch).toHaveBeenCalledTimes(2);
 });
+
+test("an app's own storage key for the pop-up's cache", async () => {
+  const area = new MemoryArea();
+  const flow: WebAuthFlow = { redirectUrl: "https://ext.chromiumapp.org/", launch: async () => "https://ext.chromiumapp.org/#access_token=T1&expires_in=3600" };
+  const id = webAuthIdentity({ clientId: "c", scopes: ["email"], area, flow, fetchFn: userinfo, nowSeconds: () => 1000, storageKey: "hoplink.googleAuth" });
+  expect(await id.accessToken(true)).toBe("T1");
+  expect(area.data["hoplink.googleAuth"]).toMatchObject({ token: "T1" });
+  expect(area.data[WEB_AUTH_STORAGE_KEY]).toBeUndefined();
+});

@@ -1,4 +1,5 @@
 import type { FetchFn } from "../cloud/provider";
+import { DEFAULT_LICENSE_MESSAGES, type LicenseMessages } from "./messages";
 /** The license server's response for activate / token. */
 export interface LicenseGrant {
   token: string;
@@ -42,7 +43,8 @@ function returnUrlOf(serverUrl: string, given: unknown, ticket: string): string 
   return `${serverUrl}/checkout/done?${new URLSearchParams({ ticket })}`;
 }
 
-export function licenseApi(serverUrl: string, fetchFn: FetchFn = globalFetch): LicenseApi {
+export function licenseApi(serverUrl: string, fetchFn: FetchFn = globalFetch, messages: Partial<LicenseMessages> = {}): LicenseApi {
+  const m = { ...DEFAULT_LICENSE_MESSAGES, ...messages };
   async function post(path: string, body: unknown): Promise<Record<string, unknown>> {
     let res: Response;
     try {
@@ -52,20 +54,20 @@ export function licenseApi(serverUrl: string, fetchFn: FetchFn = globalFetch): L
         body: JSON.stringify(body),
       });
     } catch {
-      throw new LicenseApiError("Couldn't reach the license server. Check your connection and try again.", 0);
+      throw new LicenseApiError(m.offline, 0);
     }
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.status === 429) {
-      throw new LicenseApiError("Too many attempts. Wait a minute and try again.", 429);
+      throw new LicenseApiError(m.tooMany, 429);
     }
     if (!res.ok) {
-      throw new LicenseApiError(typeof data?.message === "string" ? data.message : `License server error (${res.status}).`, res.status);
+      throw new LicenseApiError(typeof data?.message === "string" ? data.message : m.server(res.status), res.status);
     }
     return data ?? {};
   }
 
   const unexpected = (status: number) =>
-    new LicenseApiError("Unexpected response from the license server.", status);
+    new LicenseApiError(m.unexpected, status);
 
   async function grant(path: string, body: unknown): Promise<LicenseGrant> {
     const data = await post(path, body);

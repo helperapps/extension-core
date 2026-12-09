@@ -1,6 +1,7 @@
 import type { KeyValueStore } from "../kv";
 import type { AuthProvider } from "../cloud/provider";
 import { type LicenseApi, LicenseApiError, type LicenseGrant } from "./api";
+import { DEFAULT_LICENSE_MESSAGES, type LicenseMessages } from "./messages";
 import { checkLicenseToken } from "./token";
 
 export type Plan = "free" | "pro";
@@ -34,7 +35,7 @@ export class LicenseActionError extends Error {
   }
 }
 
-/** The Chrome profile's Google account, as far as Tippani is allowed to see it. */
+/** The signed-in account, as far as the extension is allowed to see it. */
 export interface Account {
   email: string | null;
   name: string | null;
@@ -48,7 +49,7 @@ export interface LicenseService {
   /** False when this build can't sign in (no OAuth client): Pro isn't offered. */
   readonly signInAvailable: boolean;
   /**
-   * The signed-in account, without any prompt; null when Chrome isn't signed in or Tippani
+   * The signed-in account, without any prompt; null when not signed in or the extension
    * hasn't been allowed to use the account yet.
    */
   account(): Promise<Account | null>;
@@ -91,11 +92,19 @@ export interface LicenseServiceDeps {
   publicKey: string;
   product: string;
   nowSeconds?: () => number;
+  /** What users see; English by default. */
+  messages?: Partial<LicenseMessages>;
+  /** storage.local keys, for apps that already store these under other names. */
+  keys?: Partial<StorageKeys>;
 }
 
-/** Edge signs in with Google in a pop-up; Chrome through the browser profile. */
-const signInMessage = () =>
-  import.meta.env.EDGE ? "Sign in with Google to use Pro. Free keeps working either way." : "Sign in to Chrome to use Pro. Free keeps working either way.";
+export interface StorageKeys {
+  license: string;
+  ended: string;
+  profile: string;
+}
+
+export const DEFAULT_STORAGE_KEYS: StorageKeys = { license: LICENSE_STORAGE_KEY, ended: LICENSE_ENDED_KEY, profile: ACCOUNT_PROFILE_KEY };
 
 export function createLicenseService({
   area,
@@ -104,7 +113,11 @@ export function createLicenseService({
   publicKey,
   product,
   nowSeconds = () => Math.floor(Date.now() / 1000),
+  messages: customMessages,
+  keys: customKeys,
 }: LicenseServiceDeps): LicenseService {
+  const m = { ...DEFAULT_LICENSE_MESSAGES, ...customMessages };
+  const { license: LICENSE_STORAGE_KEY, ended: LICENSE_ENDED_KEY, profile: ACCOUNT_PROFILE_KEY } = { ...DEFAULT_STORAGE_KEYS, ...customKeys };
   async function readCached(): Promise<Cached | null> {
     const raw = (await area.get(LICENSE_STORAGE_KEY))[LICENSE_STORAGE_KEY] as Partial<Cached> | undefined;
     return typeof raw?.token === "string" && typeof raw.licenseKey === "string" ? { token: raw.token, licenseKey: raw.licenseKey } : null;
@@ -131,16 +144,16 @@ export function createLicenseService({
   async function store(grant: LicenseGrant): Promise<LicenseStatus> {
     const result = await check(grant.token);
     if (!result.valid) {
-      throw new LicenseActionError("The license server sent a token this version of Tippani can't verify.", "server");
+      throw new LicenseActionError(m.unverifiable, "server");
     }
     await area.set({ [LICENSE_STORAGE_KEY]: { token: grant.token, licenseKey: grant.licenseKey } satisfies Cached });
     return status();
   }
 
   async function signedInToken(interactive: boolean): Promise<string> {
-    if (!identity.available) throw new LicenseActionError("Pro isn't available in this build.", "unavailable");
+    if (!identity.available) throw new LicenseActionError(m.unavailable, "unavailable");
     const token = await identity.signInToken(interactive);
-    if (!token) throw new LicenseActionError(signInMessage(), "sign-in");
+    if (!token) throw new LicenseActionError(m.signIn, "sign-in");
     return token;
   }
 
@@ -168,7 +181,7 @@ export function createLicenseService({
 
     async activate(licenseKey) {
       const key = licenseKey.trim();
-      if (!key) throw new LicenseActionError("Enter the license key from your purchase email.", "invalid");
+      if (!key) throw new LicenseActionError(m.noKey, "invalid");
       const accessToken = await signedInToken(true);
       return api.activate(accessToken, key).then(store, serverError);
     },
@@ -177,7 +190,7 @@ export function createLicenseService({
       const accessToken = await signedInToken(true);
       const grant = await api.token(accessToken).catch(serverError);
       if (!grant) {
-        throw new LicenseActionError("No Pro license found for this Google account. Enter your license key instead.", "not-found");
+        throw new LicenseActionError(m.notFound, "not-found");
       }
       return store(grant);
     },

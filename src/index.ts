@@ -5,6 +5,7 @@ export * from "./browser";
 export * from "./cloud/microsoft";
 export * from "./cloud/provider";
 export * from "./cloud/google";
+export * from "./license/messages";
 export * from "./license/api";
 export * from "./license/token";
 export * from "./license/service";

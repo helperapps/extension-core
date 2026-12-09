@@ -1,4 +1,4 @@
-/** The claims Tippani relies on in a license token (signed by the license server). */
+/** The claims an extension relies on in a license token (signed by the license server). */
 export interface LicenseClaims {
   product: string;
   userId: string;

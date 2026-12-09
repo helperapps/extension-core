@@ -1,4 +1,4 @@
-// The two jobs an account provider does for Tippani, behind one interface each, so Google and Microsoft are
+// The two jobs an account provider does for an extension, behind one interface each, so Google and Microsoft are
 // interchangeable (owner, 2026-12-09): sign the user in (for Pro's license and the author line) and hold the sync
 // file in the user's own storage. google.ts and microsoft.ts implement both.
 
@@ -20,7 +20,7 @@ export interface AuthProvider {
   readonly storageScopes: readonly string[];
   /**
    * Proof of who the user is, for the license server (Google: an access token with the sign-in scopes; Microsoft:
-   * an ID token issued to Tippani's app). Null when not signed in. `interactive` may show the provider's sign-in or
+   * an ID token issued to the extension's app). Null when not signed in. `interactive` may show the provider's sign-in or
    * consent: only from a click.
    */
   signInToken(interactive: boolean): Promise<string | null>;
@@ -34,7 +34,7 @@ export interface AuthProvider {
   storage(accessToken: string): CloudStorage;
 }
 
-/** A private app folder in the user's own cloud storage, holding Tippani's files by name. */
+/** A private app folder in the user's own cloud storage, holding the extension's files by name. */
 export interface CloudStorage {
   /** For messages: "Google Drive", "OneDrive". */
   readonly name: string;

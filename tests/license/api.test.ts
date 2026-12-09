@@ -64,3 +64,10 @@ test("rate-limited (429) says to wait, whatever the body", async () => {
   const err = (await api.token("g").catch((e: unknown) => e)) as LicenseApiError;
   expect([err.status, err.message]).toEqual([429, "Too many attempts. Wait a minute and try again."]);
 });
+
+test("an app's own messages (e.g. translated)", async () => {
+  const offline = licenseApi("https://ls.dev", async () => { throw new TypeError("Failed to fetch"); }, { offline: "Hors ligne." });
+  await expect(offline.token("g")).rejects.toThrow("Hors ligne.");
+  const html = licenseApi("https://ls.dev", async () => new Response("<html>", { status: 502 }), { server: (s) => `Erreur ${s}` });
+  await expect(html.activate("g", "K")).rejects.toThrow("Erreur 502");
+});

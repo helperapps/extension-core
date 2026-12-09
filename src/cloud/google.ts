@@ -1,5 +1,5 @@
 // Google: sign-in through the Chrome profile (getAuthToken), or a pop-up where the browser has none (Edge); sync in
-// the Drive app data folder (scope drive.appdata), a hidden folder that only Tippani can see and the user can delete
+// the Drive app data folder (scope drive.appdata), a hidden folder that only the extension can see and the user can delete
 // from Drive's settings (Manage apps). Plain REST: no Google client library.
 import { identityApi, type WebAuthFlow } from "../browser";
 import type { KeyValueStore } from "../kv";
@@ -68,6 +68,7 @@ export const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 
 /** Where the pop-up sign-in keeps its token and the account it was for. */
 export const WEB_AUTH_STORAGE_KEY = "googleAuth";
+const DEFAULT_WEB_AUTH_KEY = WEB_AUTH_STORAGE_KEY;
 
 interface WebAuthCache {
   token: string;
@@ -86,6 +87,8 @@ export interface WebAuthOptions {
   flow: WebAuthFlow;
   fetchFn?: Fetch;
   nowSeconds?: () => number;
+  /** storage.local key of the token cache; default WEB_AUTH_STORAGE_KEY. */
+  storageKey?: string;
 }
 
 /**
@@ -93,7 +96,7 @@ export interface WebAuthOptions {
  * getAuthToken: Edge. Like Chrome, the user signs in once; after that tokens come silently
  * (cached for their hour, then renewed with `prompt=none` for the same account).
  */
-export function webAuthIdentity({ clientId, scopes, area, flow, fetchFn = (u, i) => fetch(u, i), nowSeconds = () => Date.now() / 1000 }: WebAuthOptions): AuthProvider {
+export function webAuthIdentity({ clientId, scopes, area, flow, fetchFn = (u, i) => fetch(u, i), nowSeconds = () => Date.now() / 1000, storageKey: WEB_AUTH_STORAGE_KEY = DEFAULT_WEB_AUTH_KEY }: WebAuthOptions): AuthProvider {
   const base = browserIdentity(fetchFn);
 
   async function cached(): Promise<WebAuthCache | null> {
