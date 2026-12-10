@@ -18,6 +18,12 @@ body { background: #F9F8F5; }
   .ha-signin { --ha-ink: #F9F8F5; --ha-muted: #B4B7BE; --ha-paper: #1E1F22; --ha-well: #2A2B2E; --ha-line: #3A3C41; --ha-blue: #8FA3D6; --ha-track: #3A3C41; }
 }
 
+/* Made for the 440x640 window; maximised or full screen, it stays that size as a card in the middle. */
+@media (min-width: 600px) {
+  body { display: flex; align-items: center; justify-content: center; }
+  .ha-signin { width: 440px; min-height: min(640px, 100vh); border: 1px solid var(--ha-line); border-radius: 12px; }
+}
+
 .ha-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
 .ha-dot { fill: var(--ha-blue); }
 
