@@ -29,6 +29,8 @@ interface MicrosoftCache {
   username: string | null;
   /** A Conditional Access challenge to answer at the next interactive sign-in. */
   claims?: string;
+  /** A silent renewal was answered "not signed in" (needsSignIn). */
+  signedOut?: boolean;
 }
 
 export interface MicrosoftOptions {
@@ -65,6 +67,10 @@ export function microsoftProvider({ clientId, area, flow, tenant = "common", fet
   async function cached(): Promise<MicrosoftCache | null> {
     const value = (await area.get(MICROSOFT_AUTH_STORAGE_KEY))[MICROSOFT_AUTH_STORAGE_KEY] as MicrosoftCache | undefined;
     return value?.idToken ? value : null;
+  }
+
+  async function markSignedOut(last: MicrosoftCache) {
+    await area.set({ [MICROSOFT_AUTH_STORAGE_KEY]: { ...last, signedOut: true } });
   }
 
   /** Redeem a code or refresh token; the new cache, or null if Microsoft refused. */
@@ -106,11 +112,14 @@ export function microsoftProvider({ clientId, area, flow, tenant = "common", fet
     url.searchParams.set("code_challenge_method", "S256");
     url.searchParams.set("state", state);
     if (last?.username) url.searchParams.set("login_hint", last.username);
-    if (!interactive) url.searchParams.set("prompt", "none");
-    else if (last?.claims) url.searchParams.set("claims", last.claims);
+    // Interactive: the account picker (hint preselected), so the user can pick another account. Silent: no screen.
+    url.searchParams.set("prompt", interactive ? "select_account" : "none");
+    if (interactive && last?.claims) url.searchParams.set("claims", last.claims);
     const done = await flow.launch(url.toString(), interactive);
     if (!done) return null;
     const back = new URL(done).searchParams;
+    // error=interaction_required / login_required / consent_required: Microsoft says the user must act.
+    if (!interactive && last && back.get("error")) await markSignedOut(last);
     const code = back.get("code");
     if (!code || back.get("state") !== state) return null; // error=interaction_required / access_denied, or not ours
     return redeem({ grant_type: "authorization_code", code, redirect_uri: flow.redirectUrl, code_verifier: verifier }, scopes, last);
@@ -133,6 +142,8 @@ export function microsoftProvider({ clientId, area, flow, tenant = "common", fet
         const silent = await authorize(wanted, false, last);
         if (silent || !interactive) return silent;
       }
+      // Conditional Access wants more (MFA, a compliant device): only the user can answer it.
+      if (last?.claims && !interactive) await markSignedOut(last);
       return interactive ? await authorize(wanted, true, last) : null;
     } catch {
       // Window closed, offline, or the browser refused the flow.
@@ -147,6 +158,16 @@ export function microsoftProvider({ clientId, area, flow, tenant = "common", fet
     // The license server checks the ID token (issued to this app); it lasts an hour, renewed with the access token.
     signInToken: async (interactive) => (await session(interactive, []))?.idToken ?? null,
     accessToken: async (interactive, extraScopes = []) => (await session(interactive, extraScopes))?.accessToken ?? null,
+    async chooseAccount() {
+      try {
+        // Only the sign-in scopes: another account may not have allowed OneDrive yet (sync asks when it needs it).
+        return (await authorize([...MICROSOFT_SCOPES], true, await cached()))?.idToken ?? null;
+      } catch {
+        return null; // window closed, offline
+      }
+    },
+    signOut: () => area.set({ [MICROSOFT_AUTH_STORAGE_KEY]: null }),
+    needsSignIn: async () => Boolean((await cached())?.signedOut),
     async profile(idToken): Promise<Profile> {
       const c = jwtClaims(idToken);
       const email = str(c.email) ?? str(c.preferred_username);
@@ -156,6 +177,8 @@ export function microsoftProvider({ clientId, area, flow, tenant = "common", fet
         name: str(c.name)?.slice(0, 100) ?? null,
         // oid is per tenant; tid:oid is the account everywhere. Personal accounts share one tid.
         id: tid && oid ? await authorId("microsoft", `${tid}:${oid}`) : null,
+        // As the license server names Microsoft users.
+        userId: tid && oid ? `microsoft:${tid}:${oid}` : null,
       };
     },
     async invalidate(token) {

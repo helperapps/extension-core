@@ -1,20 +1,40 @@
 {
   "name": "@helperapps/extension-core",
-  "version": "0.1.0",
-  "description": "Shared by Helperapps' browser extensions (Tippani, Hoplink): the license client, Google and Microsoft sign-in, and cloud storage for sync.",
+  "version": "0.4.1",
+  "description": "Shared by Helperapps' browser extensions (Tippani, Hoplink): the license client, Google and Microsoft sign-in, the shared sign-in page, and cloud storage for sync.",
   "type": "module",
   "private": true,
   "license": "UNLICENSED",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ui": "./src/ui/SignInPage.tsx",
+    "./ui/signin.css": "./src/ui/signin.css"
   },
-  "files": ["src"],
+  "files": [
+    "src"
+  ],
   "scripts": {
     "test": "bun test",
     "typecheck": "bun check"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
     "@types/bun": "latest",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2"
+  },
+  "peerDependencies": {
+    "react": "^19"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   }
 }

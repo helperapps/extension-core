@@ -9,7 +9,9 @@ export interface LicenseClaims {
 
 export type TokenCheck =
   | { valid: true; claims: LicenseClaims }
-  | { valid: false; reason: "malformed" | "bad-signature" | "expired" | "wrong-product" };
+  /** Expired: correctly signed, so its claims can still be trusted for who it was issued to. */
+  | { valid: false; reason: "expired"; claims: LicenseClaims }
+  | { valid: false; reason: "malformed" | "bad-signature" | "wrong-product" };
 
 function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);
@@ -78,7 +80,7 @@ export async function checkLicenseToken(
   if (!ok) return { valid: false, reason: "bad-signature" };
 
   const now = opts.nowSeconds ?? Math.floor(Date.now() / 1000);
-  if (claims.exp <= now) return { valid: false, reason: "expired" };
+  if (claims.exp <= now) return { valid: false, reason: "expired", claims };
   if (claims.product !== opts.product) return { valid: false, reason: "wrong-product" };
   return { valid: true, claims };
 }

@@ -30,7 +30,12 @@ export function browserIdentity(fetchFn: Fetch = (url, init) => fetch(url, init)
     available: Boolean(identity?.getAuthToken),
     storageScopes: DRIVE_SCOPES,
     signInToken: (interactive) => self.accessToken(interactive),
+    // The account is the Chrome profile's: there is nothing to pick, and signing out is Chrome's.
+    chooseAccount: () => self.accessToken(true),
+    signOut: async () => {},
     storage: (accessToken) => googleDrive(accessToken, fetchFn),
+    // Chrome's own sign-in: Chrome tells the user when they're signed out.
+    needsSignIn: async () => false,
     async accessToken(interactive, extraScopes = []) {
       if (!identity?.getAuthToken) return null;
       try {
@@ -54,6 +59,8 @@ export function browserIdentity(fetchFn: Fetch = (url, init) => fetch(url, init)
           email: typeof body.email === "string" && body.email.includes("@") ? body.email : null,
           name: typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 100) : null,
           id: typeof body.sub === "string" && body.sub ? await authorId("google", body.sub) : null,
+          // Google's `sub` is the user id its tokeninfo gives the license server.
+          userId: typeof body.sub === "string" && body.sub ? body.sub : null,
         };
       } catch {
         return { email: null, name: null };
@@ -78,6 +85,8 @@ interface WebAuthCache {
   email: string | null;
   /** The scopes this token was granted (older caches: the sign-in ones). */
   scopes?: string[];
+  /** A silent renewal was answered "not signed in" (needsSignIn). */
+  signedOut?: boolean;
 }
 
 export interface WebAuthOptions {
@@ -108,41 +117,62 @@ export function webAuthIdentity({ clientId, scopes, area, flow, fetchFn = (u, i)
     ...base,
     available: true,
     signInToken: (interactive) => self.accessToken(interactive),
+    chooseAccount: () => pop(true, [], true),
+    signOut: () => area.set({ [WEB_AUTH_STORAGE_KEY]: null }),
+    needsSignIn: async () => Boolean((await cached())?.signedOut),
     async invalidate(accessToken) {
       const last = await cached();
       if (last?.token === accessToken) await area.set({ [WEB_AUTH_STORAGE_KEY]: { ...last, expiresAt: 0 } });
     },
-    async accessToken(interactive, extraScopes = []) {
+    accessToken: (interactive, extraScopes = []) => pop(interactive, extraScopes, false),
+  };
+
+  /**
+   * A token covering `extraScopes`: the cached one, else Google's pop-up. `choose`: the account chooser even with a
+   * cached token, and the account read from the new token (the user may pick another one).
+   */
+  async function pop(interactive: boolean, extraScopes: readonly string[], choose: boolean): Promise<string | null> {
       try {
         const last = await cached();
+        // Never signed in on this device (or signed out): only a click signs in. A silent try would sign in whoever
+        // is signed in to Google in this browser, unasked (owner, 2026-12-10).
+        if (!interactive && !last) return null;
         const granted = last?.scopes ?? [...scopes];
         const covered = extraScopes.every((s) => granted.includes(s));
-        if (last && covered && last.expiresAt - 60 > nowSeconds()) return last.token;
-        // Ask for what was granted before plus what's needed now, so one token covers both.
-        const wanted = [...new Set([...scopes, ...granted, ...extraScopes])];
+        if (!choose && last && covered && last.expiresAt - 60 > nowSeconds()) return last.token;
+        // Ask for what was granted before plus what's needed now, so one token covers both. Choosing: only the
+        // sign-in scopes, plus whatever the picked account granted before (include_granted_scopes).
+        const wanted = choose ? [...scopes] : [...new Set([...scopes, ...granted, ...extraScopes])];
         const url = new URL(GOOGLE_AUTH_URL);
         url.searchParams.set("client_id", clientId);
         url.searchParams.set("response_type", "token");
         url.searchParams.set("redirect_uri", flow.redirectUrl);
         url.searchParams.set("scope", wanted.join(" "));
-        if (wanted.length > scopes.length) url.searchParams.set("include_granted_scopes", "true");
+        if (choose || wanted.length > scopes.length) url.searchParams.set("include_granted_scopes", "true");
         if (last?.email) url.searchParams.set("login_hint", last.email);
-        if (!interactive) url.searchParams.set("prompt", "none");
+        // Interactive: the account chooser (hint preselected), so the user can pick another account, e.g. the one
+        // that has Pro. Silent: no screen at all.
+        url.searchParams.set("prompt", interactive ? "select_account" : "none");
         const done = await flow.launch(url.toString(), interactive);
         if (!done) return null;
         const params = new URLSearchParams(new URL(done).hash.slice(1));
         const token = params.get("access_token");
-        if (!token) return null; // error=interaction_required / access_denied: not signed in
+        if (!token) {
+          // error=interaction_required / login_required / consent_required: Google says the user must act.
+          if (!interactive && last && params.get("error")) await area.set({ [WEB_AUTH_STORAGE_KEY]: { ...last, signedOut: true } });
+          return null;
+        }
         const expiresIn = Number(params.get("expires_in")) || 3600;
-        const email = last?.email ?? (await base.profile(token)).email;
-        await area.set({ [WEB_AUTH_STORAGE_KEY]: { token, expiresAt: nowSeconds() + expiresIn, email, scopes: wanted } satisfies WebAuthCache });
+        const email = (!choose && last?.email) || (await base.profile(token)).email;
+        // Google names the scopes it granted (with include_granted_scopes, earlier ones too).
+        const got = params.get("scope")?.split(" ").filter(Boolean);
+        await area.set({ [WEB_AUTH_STORAGE_KEY]: { token, expiresAt: nowSeconds() + expiresIn, email, scopes: got?.length ? got : wanted } satisfies WebAuthCache });
         return token;
       } catch {
         // Window closed, offline, or the browser refused the flow.
         return null;
       }
-    },
-  };
+  }
   return self;
 }
 

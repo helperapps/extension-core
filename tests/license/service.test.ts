@@ -14,7 +14,7 @@ let api: {
   checkoutTicket: ReturnType<typeof mock>;
 };
 /** A fake AuthProvider; for Google the sign-in token is an access token, so both come from one mock. */
-let identity: { id: "google"; available: boolean; storageScopes: string[]; accessToken: ReturnType<typeof mock>; signInToken: ReturnType<typeof mock>; profile: ReturnType<typeof mock>; invalidate: ReturnType<typeof mock>; storage: () => never };
+let identity: { id: "google"; available: boolean; storageScopes: string[]; accessToken: ReturnType<typeof mock>; signInToken: ReturnType<typeof mock>; profile: ReturnType<typeof mock>; needsSignIn: ReturnType<typeof mock>; invalidate: ReturnType<typeof mock>; chooseAccount: ReturnType<typeof mock>; signOut: ReturnType<typeof mock>; storage: () => never };
 
 function service(extra: Partial<Parameters<typeof createLicenseService>[0]> = {}) {
   return createLicenseService({
@@ -37,7 +37,7 @@ beforeEach(async () => {
     checkoutTicket: mock(async () => ({ ticket: "TICKET-1", returnUrl: "https://ls.dev/checkout/done/tippani?ticket=TICKET-1" })),
   };
   const token = mock(async () => "google-token");
-  identity = { id: "google", available: true, storageScopes: [], storage: () => { throw new Error("no storage"); }, accessToken: token, signInToken: token, profile: mock(async () => ({ email: "me@example.com", name: "Asha Rao" })), invalidate: mock(async () => {}) };
+  identity = { id: "google", available: true, storageScopes: [], storage: () => { throw new Error("no storage"); }, accessToken: token, signInToken: token, profile: mock(async () => ({ email: "me@example.com", name: "Asha Rao" })), needsSignIn: mock(async () => false), invalidate: mock(async () => {}), chooseAccount: token, signOut: mock(async () => {}) };
 });
 
 describe("status", () => {
@@ -124,7 +124,7 @@ describe("restore", () => {
 });
 
 describe("account and sign-in", () => {
-  test("account: no prompt; null when Chrome isn't signed in", async () => {
+  test("account: no prompt; null when the silent check fails, which keeps the saved profile", async () => {
     expect(await service().account()).toEqual({ email: "me@example.com", name: "Asha Rao" });
     expect(identity.accessToken).toHaveBeenLastCalledWith(false);
     expect(area.data[ACCOUNT_PROFILE_KEY]).toEqual({ email: "me@example.com", name: "Asha Rao" }); // kept for the author line
@@ -133,7 +133,7 @@ describe("account and sign-in", () => {
     expect(area.data[ACCOUNT_PROFILE_KEY]).toEqual({ email: "me@example.com", name: "Asha Rao" });
     identity.accessToken.mockResolvedValueOnce(null);
     expect(await service().account()).toBeNull();
-    expect(area.data[ACCOUNT_PROFILE_KEY]).toBeNull(); // signed out of Chrome: back to "You"
+    expect(area.data[ACCOUNT_PROFILE_KEY]).toEqual({ email: "me@example.com", name: "Asha Rao" }); // offline or signed out: the name stays
   });
 
   test("signIn: Chrome's prompt, then the account; declined is a sign-in error", async () => {
@@ -222,5 +222,57 @@ describe("buying without a key", () => {
     api.token.mockResolvedValueOnce({ token: "forged.token.here", licenseKey: "K" });
     expect(await service().checkForPurchase()).toBeNull();
     expect((await service().status()).plan).toBe("free");
+  });
+});
+
+describe("signed out and account switches", () => {
+  test("status says when the provider wants a new sign-in, on Free and on Pro", async () => {
+    identity.needsSignIn.mockResolvedValue(true);
+    expect(await service().status()).toEqual({ plan: "free", signInNeeded: true });
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token(), licenseKey: "KEY-1234-ABCD" } });
+    expect(await service().status()).toMatchObject({ plan: "pro", signInNeeded: true });
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token({}, -10), licenseKey: "K" } });
+    expect(await service().status()).toEqual({ plan: "free", signInNeeded: true }); // expired while signed out: "Sign in to keep Pro"
+  });
+
+  test("signOut: the provider's tokens, the saved account and the license go; Free until the account is back", async () => {
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token(), licenseKey: "KEY-1234-ABCD" }, [ACCOUNT_PROFILE_KEY]: { email: "me@example.com", name: "Asha Rao" } });
+    await service().signOut();
+    expect(identity.signOut).toHaveBeenCalledTimes(1);
+    expect(area.data[ACCOUNT_PROFILE_KEY]).toBeNull();
+    expect(await service().status()).toEqual({ plan: "free" });
+    expect(await service().checkForPurchase()).toMatchObject({ plan: "pro" }); // signed in again: the license comes back
+  });
+
+  test("Pro of another account than the signed-in one: Free for this account, and renewal leaves the license alone", async () => {
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token({ userId: "u-1" }, 3600), licenseKey: "KEY-1234-ABCD" } });
+    identity.profile.mockResolvedValue({ email: "b@example.com", name: "B", userId: "u-2" });
+    await service().refreshIfDue();
+    expect(api.token).not.toHaveBeenCalled(); // would find no license for u-2 and end Pro
+    expect(area.data[ACCOUNT_PROFILE_KEY]).toMatchObject({ userId: "u-2" });
+    expect(await service().status()).toEqual({ plan: "free" });
+    // Signing in with the license's account again: Pro again.
+    identity.profile.mockResolvedValue({ email: "a@example.com", name: "A", userId: "u-1" });
+    await service().signIn();
+    expect(await service().status()).toMatchObject({ plan: "pro", licenseKey: "KEY-1234-ABCD" });
+  });
+
+  test("an expired license of another account isn't renewed for this one either", async () => {
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token({ userId: "u-1" }, -10), licenseKey: "K" } });
+    identity.profile.mockResolvedValue({ email: "b@example.com", name: "B", userId: "u-2" });
+    await service().refreshIfDue();
+    expect(api.token).not.toHaveBeenCalled();
+    expect(area.data[LICENSE_ENDED_KEY]).toBeUndefined(); // no false "Pro ended"
+  });
+
+  test("the same account (or an unknown id) renews as before", async () => {
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token({ userId: "u-1" }, 3600), licenseKey: "KEY-1234-ABCD" } });
+    identity.profile.mockResolvedValue({ email: "a@example.com", name: "A", userId: "u-1" });
+    await service().refreshIfDue();
+    expect(api.token).toHaveBeenCalledTimes(1);
+    identity.profile.mockResolvedValue({ email: null, name: null }); // userinfo offline: no id to compare
+    await area.set({ [LICENSE_STORAGE_KEY]: { token: await signer.token({ userId: "u-1" }, 3600), licenseKey: "KEY-1234-ABCD" } });
+    await service().refreshIfDue();
+    expect(api.token).toHaveBeenCalledTimes(2);
   });
 });
