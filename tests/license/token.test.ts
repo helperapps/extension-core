@@ -26,7 +26,7 @@ describe("checkLicenseToken", () => {
   });
 
   test("rejects expired tokens, using seconds", async () => {
-    expect(await checkLicenseToken(await signer.token({}, -1), opts)).toEqual({ valid: false, reason: "expired" });
+    expect(await checkLicenseToken(await signer.token({}, -1), opts)).toMatchObject({ valid: false, reason: "expired", claims: { userId: "u-1" } }); // still says whose
     const t = await signer.token({ exp: 1_000 });
     expect((await checkLicenseToken(t, { ...opts, nowSeconds: 999 })).valid).toBe(true);
     expect((await checkLicenseToken(t, { ...opts, nowSeconds: 1_000 })).valid).toBe(false);

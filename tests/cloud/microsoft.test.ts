@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { WebAuthFlow } from "../../src/browser";
 import type { KeyValueStore } from "../../src/kv";
-import { jwtClaims, microsoftProvider, oneDrive } from "../../src/cloud/microsoft";
+import { jwtClaims, MICROSOFT_AUTH_STORAGE_KEY, microsoftProvider, oneDrive } from "../../src/cloud/microsoft";
 import { authorId, CloudAuthError } from "../../src/cloud/provider";
 
 const REDIRECT = "https://abc.chromiumapp.org/";
@@ -55,6 +55,7 @@ test("sign-in: PKCE code flow in a pop-up, the ID token is the sign-in token", a
   expect(u.searchParams.get("response_type")).toBe("code");
   expect(u.searchParams.get("code_challenge_method")).toBe("S256");
   expect(u.searchParams.get("scope")).toBe("openid profile email offline_access");
+  expect(u.searchParams.get("prompt")).toBe("select_account"); // the picker: another account can be chosen
   expect(tokenCalls[0]!.get("code_verifier")).toBeTruthy();
   expect(tokenCalls[0]!.get("code")).toBe("CODE1");
   // The challenge is the verifier's SHA-256.
@@ -88,8 +89,8 @@ test("OneDrive access is asked only when wanted, and silently returns null until
 
 test("profile from the ID token; the author id hashes tid:oid", async () => {
   const { p } = setup();
-  expect(await p.profile(ID)).toEqual({ email: "ada@contoso.com", name: "Ada Lovelace", id: await authorId("microsoft", "t1:o1") });
-  expect(await p.profile("garbage")).toEqual({ email: null, name: null, id: null });
+  expect(await p.profile(ID)).toEqual({ email: "ada@contoso.com", name: "Ada Lovelace", id: await authorId("microsoft", "t1:o1"), userId: "microsoft:t1:o1" });
+  expect(await p.profile("garbage")).toEqual({ email: null, name: null, id: null, userId: null });
   expect(jwtClaims(jwt({ name: "Zoë" })).name).toBe("Zoë");
 });
 
@@ -130,4 +131,36 @@ test("OneDrive: app folder by path, 404 is no file, uploads are PUTs", async () 
   ]);
   expect(calls.every((c) => c.auth === "Bearer TOKEN")).toBe(true);
   await expect(oneDrive("T", async () => Response.json({ error: { message: "Quota" } }, { status: 507 })).find("x")).rejects.toThrow("OneDrive: Quota");
+});
+
+test("needsSignIn: set when Microsoft answers a silent renewal with an error or wants Conditional Access; a sign-in clears it", async () => {
+  const s = setup({ session: false });
+  expect(await s.p.signInToken(true)).toBe(ID);
+  expect(await s.p.needsSignIn()).toBe(false);
+  s.tick(3600);
+  s.failRefresh();
+  expect(await s.p.signInToken(false)).toBeNull(); // refresh refused, silent pop-up says interaction_required
+  expect(await s.p.needsSignIn()).toBe(true);
+  expect(await s.p.signInToken(true)).toBe(ID);
+  expect(await s.p.needsSignIn()).toBe(false);
+
+  const c = setup();
+  const token = (await c.p.accessToken(true))!;
+  c.challenge('{"access_token":{}}');
+  await c.p.storage(token).find("x").catch(() => {});
+  expect(await c.p.accessToken(false)).toBeNull(); // only the user can answer it
+  expect(await c.p.needsSignIn()).toBe(true);
+});
+
+test("chooseAccount: the picker even when signed in; signOut forgets the tokens, so silent calls ask nobody", async () => {
+  const { p, area, launches } = setup();
+  await p.signInToken(true);
+  expect(await p.chooseAccount()).toBe(ID);
+  expect(launches).toHaveLength(2);
+  expect(launches[1]!.searchParams.get("prompt")).toBe("select_account");
+  expect(launches[1]!.searchParams.get("scope")).toBe("openid profile email offline_access");
+  await p.signOut();
+  expect(area.data[MICROSOFT_AUTH_STORAGE_KEY]).toBeNull();
+  expect(await p.accessToken(false)).toBeNull();
+  expect(launches).toHaveLength(2);
 });

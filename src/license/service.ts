@@ -2,11 +2,14 @@ import type { KeyValueStore } from "../kv";
 import type { AuthProvider } from "../cloud/provider";
 import { type LicenseApi, LicenseApiError, type LicenseGrant } from "./api";
 import { DEFAULT_LICENSE_MESSAGES, type LicenseMessages } from "./messages";
-import { checkLicenseToken } from "./token";
+import { checkLicenseToken, type TokenCheck } from "./token";
 
 export type Plan = "free" | "pro";
 
-/** storage.local: the signed-in account's { email, name, id }, for the author line; null when signed out. */
+/**
+ * storage.local: the signed-in account's { email, name, id, userId }, for the author line. Kept when a silent check
+ * fails (offline, or signed out: needsSignIn says so); replaced by the next sign-in.
+ */
 export const ACCOUNT_PROFILE_KEY = "accountProfile";
 
 export const LICENSE_STORAGE_KEY = "license";
@@ -22,6 +25,11 @@ export interface LicenseStatus {
   licenseKey?: string;
   /** Present on Pro: when the cached token stops proving Pro, in seconds. */
   expiresAt?: number;
+  /**
+   * The user had signed in and the provider now says they're signed out: tell them, so Pro (renewed every 2 days)
+   * and sync don't stop unexplained. Signing in again (a click) clears it.
+   */
+  signInNeeded?: true;
 }
 
 /** Problems the user can act on; the UI shows the message. */
@@ -41,6 +49,8 @@ export interface Account {
   name: string | null;
   /** Pseudonymous author id (cloud/provider.ts authorId), when the provider gave the account's id. */
   id?: string | null;
+  /** The provider's account id as the license token's `userId` (Profile.userId). */
+  userId?: string | null;
 }
 
 export interface LicenseService {
@@ -55,6 +65,11 @@ export interface LicenseService {
   account(): Promise<Account | null>;
   /** Chrome's sign-in / consent, then the account. Call from a click. */
   signIn(): Promise<Account>;
+  /**
+   * Sign out on this device: the provider's tokens, the saved account and the cached license go (Pro is the
+   * account's: checkForPurchase brings it back after the next sign-in). Data on the device stays.
+   */
+  signOut(): Promise<void>;
   /** Activate a purchased key. Call from a click: it may show Chrome's sign-in. */
   activate(licenseKey: string): Promise<LicenseStatus>;
   /** Find an existing purchase for this Chrome account. Call from a click. */
@@ -85,10 +100,13 @@ interface Cached {
   licenseKey: string;
 }
 
+/** What the license service needs of a provider: sign-in only (a ProviderChoice's `identity` is one). */
+export type SignInIdentity = Pick<AuthProvider, "available" | "signInToken" | "profile" | "needsSignIn" | "signOut">;
+
 export interface LicenseServiceDeps {
   area: KeyValueStore;
   api: LicenseApi;
-  identity: AuthProvider;
+  identity: SignInIdentity;
   publicKey: string;
   product: string;
   nowSeconds?: () => number;
@@ -133,11 +151,25 @@ export function createLicenseService({
     return checkLicenseToken(token, { publicKey, product, nowSeconds: nowSeconds() });
   }
 
+  async function savedProfile(): Promise<Account | null> {
+    return ((await area.get(ACCOUNT_PROFILE_KEY))[ACCOUNT_PROFILE_KEY] as Account | null | undefined) ?? null;
+  }
+
+  /** Who a correctly signed license token (valid or expired) was issued to. */
+  const licenseUserId = (r: TokenCheck) => ("claims" in r ? r.claims.userId : "");
+
+  /** The license is another account's than `profile` (both ids known and different). */
+  const isOther = (profile: Account | null, licenseUserId: string) => Boolean(profile?.userId && profile.userId !== licenseUserId);
+
   async function status(): Promise<LicenseStatus> {
+    const flags: Pick<LicenseStatus, "signInNeeded"> = identity.available && (await identity.needsSignIn()) ? { signInNeeded: true } : {};
     const cached = await readCached();
-    if (!cached) return { plan: "free" };
+    if (!cached) return { plan: "free", ...flags };
     const result = await check(cached.token);
-    return result.valid ? { plan: "pro", licenseKey: result.claims.licenseKey, expiresAt: result.claims.exp } : { plan: "free" };
+    if (!result.valid) return { plan: "free", ...flags };
+    // Pro is another account's than the signed-in one: this account is Free (owner, 2026-12-10: no reminder).
+    if (isOther(await savedProfile(), result.claims.userId)) return { plan: "free", ...flags };
+    return { plan: "pro", licenseKey: result.claims.licenseKey, expiresAt: result.claims.exp, ...flags };
   }
 
   /** Store a grant only if it verifies: a server bug or a spoofed response can't grant Pro. */
@@ -171,12 +203,17 @@ export function createLicenseService({
     async account() {
       if (!identity.available) return null;
       const token = await identity.signInToken(false);
-      if (!token) { await area.set({ [ACCOUNT_PROFILE_KEY]: null }); return null; }
+      if (!token) return null; // offline or signed out: keep the saved profile (status says if sign-in is needed)
       return remember(await identity.profile(token));
     },
 
     async signIn() {
       return remember(await identity.profile(await signedInToken(true)));
+    },
+
+    async signOut() {
+      await identity.signOut();
+      await area.set({ [ACCOUNT_PROFILE_KEY]: null, [LICENSE_STORAGE_KEY]: null });
     },
 
     async activate(licenseKey) {
@@ -225,7 +262,10 @@ export function createLicenseService({
       const due = !result.valid || result.claims.exp - nowSeconds() < REFRESH_WITHIN_SECONDS;
       if (!due) return;
       const accessToken = await identity.signInToken(false);
-      if (!accessToken) return; // signed out of Chrome: keep what we have until it expires
+      if (!accessToken) return; // offline or signed out: keep what we have until it expires (status says which)
+      // Signed in with another account than the license's: renewing would find no license and say "Pro ended".
+      // Keep the license for when its account signs in again; status() says Free meanwhile.
+      if (isOther(await remember(await identity.profile(accessToken)), licenseUserId(result))) return;
       try {
         const grant = await api.token(accessToken);
         if (grant) await store(grant);

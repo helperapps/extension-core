@@ -10,7 +10,16 @@ export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
  * Who is signed in. `id`: a stable, pseudonymous author id (a hash of the provider's account id), the same on every
  * device; the provider's own id never leaves the browser.
  */
-export interface Profile { email: string | null; name: string | null; id?: string | null }
+export interface Profile {
+  email: string | null;
+  name: string | null;
+  id?: string | null;
+  /**
+   * The provider's account id as the license server names it (the license token's `userId`): Google's `sub`, or
+   * `microsoft:<tid>:<oid>`. Kept in the browser, to notice a sign-in with another account than the license's.
+   */
+  userId?: string | null;
+}
 
 export interface AuthProvider {
   readonly id: ProviderId;
@@ -24,10 +33,23 @@ export interface AuthProvider {
    * consent: only from a click.
    */
   signInToken(interactive: boolean): Promise<string | null>;
+  /**
+   * The provider's account picker, always (call from a click): the user picks which account, even when a token is
+   * cached. Replaces the cached sign-in. The sign-in token, or null when it didn't finish.
+   */
+  chooseAccount(): Promise<string | null>;
+  /** Forget this provider's tokens on this device: silent calls give null until the user signs in again. */
+  signOut(): Promise<void>;
   /** An access token with the sign-in scopes plus `extraScopes` (e.g. storageScopes); silently: null unless granted. */
   accessToken(interactive: boolean, extraScopes?: readonly string[]): Promise<string | null>;
   /** The account behind a signInToken; each field null when the provider doesn't say. */
   profile(signInToken: string): Promise<Profile>;
+  /**
+   * True when the user had signed in and the provider has since said, in a silent renewal, that they no longer are
+   * (signed out, consent withdrawn, MFA or another account wanted). Offline or a timeout never sets it; a token
+   * clears it. The app tells the user; signing in again needs a click.
+   */
+  needsSignIn(): Promise<boolean>;
   /** Forget a token the provider refused (expired or revoked), so the next call gets a fresh one. */
   invalidate(token: string): Promise<void>;
   /** The user's storage for the sync file, with an accessToken that has storageScopes. */
